@@ -1198,6 +1198,7 @@
             <label class="field-label" for="logoMode">Logo Option</label>
 
             <select id="logoMode">
+              <option value="khc">KHC Logo</option>
               <option value="standard" selected>PKD Bachok Logo</option>
               <option value="none">No Logo</option>
               <option value="custom">Use Another Logo</option>
@@ -1466,8 +1467,12 @@
   <script>
     "use strict";
 
-    const standardLogoUrl =
-      "https://azree989.github.io/pkd-bachok-qr/Jata%20PKDBCK%20ok.png";
+    const logoBaseUrl = "https://azree989.github.io/pkd-bachok-qr/";
+    const standardLogoUrl = logoBaseUrl + "Jata%20PKDBCK%20ok.png";
+
+    // Replace this PNG beside index.html to update the conference logo.
+    const khcLogoFile = "Compact 13th Kelantan Health Monogram.png";
+    const khcLogoUrl = logoBaseUrl + encodeURIComponent(khcLogoFile);
 
     const el = (id) => document.getElementById(id);
 
@@ -1507,24 +1512,23 @@
         .replace(/'/g, "&apos;");
     }
 
-    function safeFileName(value) {
-      return sanitizeText(value)
-        .replace(/[^a-z0-9]+/gi, "_")
-        .replace(/^_+|_+$/g, "");
-    }
-
     function getTimestamp() {
-      const now = new Date();
+      const parts = new Intl.DateTimeFormat("en-GB", {
+        timeZone: "Asia/Kuala_Lumpur",
+        year: "numeric",
+        month: "2-digit",
+        day: "2-digit",
+        hour: "2-digit",
+        minute: "2-digit",
+        second: "2-digit",
+        hourCycle: "h23"
+      }).formatToParts(new Date());
 
-      return (
-        now.getFullYear() +
-        String(now.getMonth() + 1).padStart(2, "0") +
-        String(now.getDate()).padStart(2, "0") +
-        "_" +
-        String(now.getHours()).padStart(2, "0") +
-        String(now.getMinutes()).padStart(2, "0") +
-        String(now.getSeconds()).padStart(2, "0")
+      const { year, month, day, hour, minute, second } = Object.fromEntries(
+        parts.map(({ type, value }) => [type, value])
       );
+
+      return `${year}${month}${day}_${hour}${minute}${second}`;
     }
 
     function getActiveLogo() {
@@ -1532,6 +1536,10 @@
 
       if (mode === "none") {
         return null;
+      }
+
+      if (mode === "khc") {
+        return khcLogoUrl;
       }
 
       if (mode === "standard") {
@@ -1968,8 +1976,18 @@
 
         image.onload = () => resolve(image);
 
-        image.onerror = () =>
-          reject(new Error("The logo image could not be loaded."));
+        image.onerror = () => {
+          if (imageCache.get(src) === promise) {
+            imageCache.delete(src);
+          }
+          const error = new Error(
+            src === khcLogoUrl
+              ? `The KHC logo could not load. Check that ${khcLogoFile} is beside index.html.`
+              : "The logo image could not be loaded."
+          );
+          error.name = "LogoLoadError";
+          reject(error);
+        };
 
         image.src = src;
       });
@@ -2061,8 +2079,15 @@
       size,
       colour,
       activeLogo,
-      logoPercent
+      logoPercent,
+      previewToken = null
     ) {
+      const logo = activeLogo ? await loadImage(activeLogo) : null;
+      // An earlier logo may finish loading after a different one was chosen.
+      if (previewToken !== null && previewToken !== previewRenderToken) {
+        return;
+      }
+
       const metrics = drawQrMatrixOnCanvas(
         canvas,
         model,
@@ -2071,9 +2096,7 @@
         4
       );
 
-      if (activeLogo) {
-        const logo = await loadImage(activeLogo);
-
+      if (logo) {
         drawLogoOnCanvas(
           metrics,
           logo,
@@ -2142,7 +2165,8 @@
           size,
           el("qrColor").value,
           activeLogo,
-          logoPercent
+          logoPercent,
+          currentToken
         );
 
         if (currentToken !== previewRenderToken) {
@@ -2153,7 +2177,16 @@
         qrFrame.hidden = false;
 
       } catch (error) {
+        if (currentToken !== previewRenderToken) return;
         console.error("QR preview failed:", error);
+
+        if (error.name === "LogoLoadError") {
+          emptyPreview.textContent = error.message;
+          emptyPreview.hidden = false;
+          qrFrame.hidden = true;
+          showWarning(error.message);
+          return;
+        }
 
         emptyPreview.textContent =
           "The QR code could not be generated. Try a shorter link.";
@@ -2217,12 +2250,12 @@
        EXPORT HELPERS
        --------------------------------------------------------- */
 
-    function downloadBlob(blob, fileName) {
+    function downloadBlob(blob, extension) {
       const objectUrl = URL.createObjectURL(blob);
       const link = document.createElement("a");
 
       link.href = objectUrl;
-      link.download = fileName;
+      link.download = `QRcode_${getTimestamp()}.${extension}`;
       link.style.display = "none";
 
       document.body.appendChild(link);
@@ -3012,13 +3045,6 @@
         const exportFormat =
           el("exportFormat").value;
 
-        const baseName =
-          safeFileName(el("deptName").value) ||
-          "pkd_bachok_qr";
-
-        const fileBase =
-          baseName + "_" + getTimestamp();
-
         if (exportFormat === "svg") {
           const svg = await createSvgFile(
             model,
@@ -3035,10 +3061,7 @@
             }
           );
 
-          downloadBlob(
-            blob,
-            fileBase + ".svg"
-          );
+          downloadBlob(blob, "svg");
 
           return;
         }
@@ -3067,13 +3090,15 @@
 
         const blob = await canvasToBlob(canvas);
 
-        downloadBlob(
-          blob,
-          fileBase + ".png"
-        );
+        downloadBlob(blob, "png");
 
       } catch (error) {
         console.error("Download failed:", error);
+
+        if (error.name === "LogoLoadError") {
+          alert(error.message);
+          return;
+        }
 
         alert(
           "The file could not be prepared. " +
